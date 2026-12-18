@@ -199,7 +199,7 @@ async function sweep() {
 
 module.exports = function (app, { requireSignInAlways }) {
   setTimeout(() => sweep().catch(e => console.warn('[open house] sweep', e.message)), 30 * 1000).unref();
-  setInterval(() => sweep().catch(e => console.warn('[open house] sweep', e.message)), 10 * 60 * 1000).unref();
+  setInterval(() => sweep().catch(e => console.warn('[open house] sweep', e.message)), 2 * 60 * 1000).unref();  // every 2 min, so a summary set for 10 min after close goes out by about 12 min
 
   // Send (or resend) now, from the Open House page. Only the hosting agent, whoever set it up, or an admin.
   app.post('/api/openhouse/summary', requireSignInAlways, async (req, res) => {
