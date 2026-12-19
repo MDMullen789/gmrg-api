@@ -554,6 +554,7 @@ app.get('/api/places/details', requireSignIn, async (req, res) => {
 
 // ── CLIENT PAGES (email one-time codes) ───────────────────────
 require('./clientAccess')(app, { requireSignInAlways });
+require('./openHouseSummary')(app, { requireSignInAlways });
 
 // ── START ──────────────────────────────────────────────────────
 app.listen(PORT, () => {
