@@ -99,33 +99,67 @@ const LABEL = {
 };
 const t12 = t => { if (!/^\d{2}:\d{2}$/.test(t || '')) return ''; const h = +t.slice(0, 2), m = t.slice(3); return (h % 12 || 12) + (m === '00' ? '' : ':' + m) + (h >= 12 ? ' PM' : ' AM'); };
 const whenOf = o => [o.day ? new Date(o.day + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' }) : '', t12(o.start) ? t12(o.start) + (t12(o.end) ? '–' + t12(o.end) : '') : ''].filter(Boolean).join(', ');
+const CATS = { curb: 'Curb appeal', layout: 'Layout', presentation: 'Presentation', backyard: 'Backyard' };
+const money = n => '$' + Math.round(n).toLocaleString('en-US');
+// Average 1–5 score per category, e.g. "4.5 / 5"; "Not rated" when nobody rated it.
+const catLine = (fb, k) => { const v = fb.map(f => +f[k]).filter(x => x >= 1 && x <= 5); return v.length ? (Math.round(v.reduce((a, b) => a + b, 0) / v.length * 10) / 10) + ' / 5' : 'Not rated'; };
+const guessLine = fb => { const g = fb.map(f => +f.priceGuess).filter(x => x >= 10000 && x <= 100000000).sort((a, b) => a - b);
+  if (!g.length) return ''; if (g.length === 1) return 'One guest put the value at ' + money(g[0]) + '.';
+  return g[0] === g[g.length - 1] ? 'Guests put the value at ' + money(g[0]) + '.' : 'Guests\u2019 price opinions ranged from ' + money(g[0]) + ' to ' + money(g[g.length - 1]) + '.'; };
 const count = (list, key) => list.reduce((m, f) => { if (f[key]) m[f[key]] = (m[f[key]] || 0) + 1; return m; }, {});
 
-async function claudeRead(o, fb, agentFirst, sellerFirst) {
+async function claudeRead(o, fb) {
   if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY not configured');
   const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-  const rows = fb.map((f, i) => ({ n: i + 1, overall: LABEL.rating[f.rating] || '', price: LABEL.price[f.price] || '', interest: LABEL.interest[f.interest] || '', liked: f.liked || '', concerns: f.concerns || '' }));
+  const rows = fb.map((f, i) => {
+    const r = { n: i + 1, price: LABEL.price[f.price] || '', interest: LABEL.interest[f.interest] || '', liked: f.liked || '', concerns: f.concerns || '' };
+    Object.keys(CATS).forEach(k => { if (f[k]) r[CATS[k]] = f[k] + '/5'; });
+    if (f.rating) r.overall = LABEL.rating[f.rating] || ''; if (f.priceGuess) r.priceGuess = money(f.priceGuess);
+    return r;
+  });
   const prompt = 'Open house at ' + o.title + ' (' + whenOf(o) + '). ' + fb.length + ' visitors left anonymous feedback:\n' + JSON.stringify(rows, null, 1) + '\n\n' +
-    'Return ONLY JSON: {"patterns": ["2 to 5 short sentences for the listing team: what came up more than once, how visitors saw the price, how many seem serious. Plain and specific, with counts."],' +
-    ' "sellerText": "a text message from ' + agentFirst + ' to the seller' + (sellerFirst ? ' (' + sellerFirst + ')' : '') + '"}\n' +
-    'The seller text: warm and professional, under 600 characters, no emojis, no names of visitors. Say how many people left feedback, share two or three of the best positives, then the main concerns.' +
-    ' Soften rude or harsh wording into something a seller can hear, but keep the substance: if visitors felt the price was high or a room needs work, say so kindly. Never invent anything that is not in the feedback. End with ' + agentFirst + '\'s name.';
+    'Return ONLY JSON with these keys:\n' +
+    '"patterns": 2 to 5 short sentences for the listing team: what came up more than once, how visitors saw the price, how many seem serious. Plain and specific, with counts.\n' +
+    '"loved": what buyers loved, a short phrase list for a seller text (e.g. "the backyard patio and the open kitchen"). Only things visitors actually said.\n' +
+    '"mentioned": the honest concerns in one or two short sentences, worded kindly for the seller. Soften rude or harsh wording but keep the substance (if a room needs work, say so gently). Drop dollar estimates of repair costs. "" if no concerns.\n' +
+    '"price": one sentence on how guests saw the price, e.g. "Most guests felt the price was in line with the area" or "Both guests felt the price sits on the higher side".\n' +
+    '"interest": one short sentence on interest level, e.g. "One group is interested in a second showing" or "Mostly neighbors and early-stage buyers today".\n' +
+    'No emojis, no visitor names, never invent anything that is not in the feedback.';
   const r = await client.messages.create({ model: 'claude-sonnet-4-6', max_tokens: 900, messages: [{ role: 'user', content: prompt }] });
   const text = (r.content && r.content[0] && r.content[0].text) || '';
   const a = text.indexOf('{'), b = text.lastIndexOf('}');
   const j = JSON.parse(text.slice(a, b + 1));
-  return { patterns: (Array.isArray(j.patterns) ? j.patterns : []).map(String).slice(0, 6), sellerText: String(j.sellerText || '').slice(0, 900) };
+  const str = (v, n) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, n);
+  return { patterns: (Array.isArray(j.patterns) ? j.patterns : []).map(String).slice(0, 6), loved: str(j.loved, 200), mentioned: str(j.mentioned, 320), price: str(j.price, 200), interest: str(j.interest, 200) };
 }
 
+// The team's standard seller text, filled in. Ratings and the price range are counted here, not by Claude.
+function sellerText(o, fb, read, sellerFirst, hostName, senderName) {
+  const street = String(o.title || '').split(',')[0].trim() || 'the home';
+  const guess = guessLine(fb);
+  const same = hostName && senderName && hostName.split(' ')[0] === senderName.split(' ')[0];
+  return 'Hi ' + (sellerFirst || 'there') + '! Thank you for letting us host an open house at ' + street + ' today. Here\u2019s a quick recap:\n' +
+    'Traffic: ' + fb.length + ' visitor' + (fb.length === 1 ? '' : 's') + '\n' +
+    'What buyers loved: ' + (read.loved || '\u2014') + '\n' +
+    'What buyers mentioned: ' + (read.mentioned || 'Nothing negative came up.') + '\n' +
+    'Ratings:\n' + Object.keys(CATS).map(k => CATS[k] + ': ' + catLine(fb, k)).join('\n') + '\n' +
+    'Price feedback: ' + [read.price, guess].filter(Boolean).join(' ') + '\n' +
+    'Interest level: ' + (read.interest || '\u2014') + '\n' +
+    (same ? 'I\u2019m' : (hostName || 'Our host') + ' is') + ' following up with every guest this week. We\u2019ll let you know right away if anything comes from it. Thank you again!\n' +
+    (senderName || hostName || 'Gina Mullen Realty Group') + ', Gina Mullen Realty Group';
+}
+
+const visitorBits = f => [LABEL.rating[f.rating], f.price && 'Price: ' + LABEL.price[f.price], f.priceGuess && 'Thinks it\u2019s worth ' + money(f.priceGuess), LABEL.interest[f.interest]]
+  .concat(Object.keys(CATS).filter(k => f[k]).map(k => CATS[k] + ' ' + f[k] + '/5')).filter(Boolean);
 function buildEmail(o, fb, read, priv, hostName) {
-  const n = fb.length, rated = fb.filter(f => f.rating), avg = rated.length ? (rated.reduce((s, f) => s + f.rating, 0) / rated.length).toFixed(1) : '';
+  const n = fb.length, scores = fb.flatMap(f => f.rating ? [f.rating] : Object.keys(CATS).map(k => +f[k]).filter(x => x >= 1 && x <= 5)), avg = scores.length ? (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1) : '';
   const price = count(fb, 'price'), interest = count(fb, 'interest');
   const line = (obj, labels) => Object.keys(labels).filter(k => obj[k]).map(k => labels[k] + ': ' + obj[k]).join(' · ') || 'No answers';
   const phone = priv && priv.sellerPhone, sellerName = (priv && priv.sellerName) || 'the seller';
   const smsHref = phone ? 'sms:+1' + phone + '?&body=' + encodeURIComponent(read.sellerText) : '';
   const listUrl = LIBRARY + '/open_house.html#mine';
   const card = (f, i) => '<tr><td style="padding:14px 0;border-bottom:1px solid #E7E2DA;font:14px/1.5 Arial,sans-serif;color:#1E2F2E">' +
-    '<div style="font-size:12px;color:#7A8A86;margin-bottom:4px">Visitor ' + (i + 1) + [LABEL.rating[f.rating], f.price && 'Price: ' + LABEL.price[f.price], LABEL.interest[f.interest]].filter(Boolean).map(x => ' · ' + esc(x)).join('') + '</div>' +
+    '<div style="font-size:12px;color:#7A8A86;margin-bottom:4px">Visitor ' + (i + 1) + visitorBits(f).map(x => ' · ' + esc(x)).join('') + '</div>' +
     (f.liked ? '<div><b>Liked:</b> ' + esc(f.liked) + '</div>' : '') + (f.concerns ? '<div><b>Concerns:</b> ' + esc(f.concerns) + '</div>' : '') + (!f.liked && !f.concerns ? '<div style="color:#7A8A86">No comments</div>' : '') + '</td></tr>';
   const html = '<div style="max-width:620px;margin:0 auto;font:15px/1.5 Arial,sans-serif;color:#1E2F2E">' +
     '<p style="font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#C4973A;margin:0">Open house feedback</p>' +
@@ -144,7 +178,7 @@ function buildEmail(o, fb, read, priv, hostName) {
     '<p style="font-size:12px;color:#7A8A86;margin-top:22px">Visitor counts are people who left feedback, not everyone who signed in on Brivity. <a href="' + esc(listUrl) + '" style="color:#2A6B66">Your open houses</a></p></div>';
   const text = 'Open house feedback: ' + o.title + '\n' + whenOf(o) + '\n\n' + n + ' left feedback' + (avg ? ', average ' + avg + ' out of 5' : '') + '\nPrice: ' + line(price, LABEL.price) + '\nInterest: ' + line(interest, LABEL.interest) +
     '\n\nWhat stood out:\n' + read.patterns.map(p => '- ' + p).join('\n') + '\n\nText for ' + sellerName + ':\n' + read.sellerText + (smsHref ? '\n\nText it: ' + smsHref : '') +
-    '\n\nEvery comment:\n' + fb.map((f, i) => 'Visitor ' + (i + 1) + ': ' + [LABEL.rating[f.rating], f.price && 'price ' + LABEL.price[f.price], LABEL.interest[f.interest]].filter(Boolean).join(', ') + (f.liked ? '\n  Liked: ' + f.liked : '') + (f.concerns ? '\n  Concerns: ' + f.concerns : '')).join('\n');
+    '\n\nEvery comment:\n' + fb.map((f, i) => 'Visitor ' + (i + 1) + ': ' + visitorBits(f).join(', ') + (f.liked ? '\n  Liked: ' + f.liked : '') + (f.concerns ? '\n  Concerns: ' + f.concerns : '')).join('\n');
   return { html, text };
 }
 
@@ -169,7 +203,11 @@ async function sendSummary(id, { force = false } = {}) {
       subject = 'Open house: no feedback left · ' + o.title;
       msg = { text: 'Nobody left feedback on the open house page for ' + o.title + ' (' + whenOf(o) + ').', html: '<p style="font:15px Arial,sans-serif">Nobody left feedback on the open house page for <b>' + esc(o.title) + '</b> (' + esc(whenOf(o)) + ').</p>' };
     } else {
-      const read = await claudeRead(o, fb, hostName.split(' ')[0], ((priv && priv.sellerName) || '').split(' ')[0]);
+      const owner = String(o.owner || '').toLowerCase();
+      const oprof = owner && owner !== host ? await getDoc('profiles/' + encodeURIComponent(owner)).catch(() => null) : prof;
+      const senderName = (oprof && oprof.name) || owner.split('@')[0] || hostName;
+      const read = await claudeRead(o, fb);
+      read.sellerText = sellerText(o, fb, read, ((priv && priv.sellerName) || '').split(' ')[0], hostName, senderName);
       subject = 'Open house feedback · ' + o.title + ' · ' + fb.length + ' visitor' + (fb.length === 1 ? '' : 's');
       msg = buildEmail(o, fb, read, priv, hostName);
     }
