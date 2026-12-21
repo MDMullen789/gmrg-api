@@ -394,7 +394,11 @@ app.get('/api/live-price', async (req, res) => {
     const address = ai >= 0 ? parts[ai] : '';
     const city = ai >= 0 ? (parts[ai + 1] || '') : '';
 
-    const data = { price, status, address, city, checkedAt: new Date(now).toISOString() };
+    // Go-live date and days on market, from the page's property-details tag (listDate="2026-09-24T13:23:53.623Z" daysOnMarket="86").
+    const ldm = html.match(/\blistDate=["'](\d{4}-\d{2}-\d{2}T[^"']*)["']/);
+    const listDate = ldm ? new Date(ldm[1]).toLocaleDateString('en-CA', { timeZone: 'America/Chicago' }) : '';
+    const dom = (html.match(/\bdaysOnMarket=["'](\d{1,5})["']/) || [])[1];
+    const data = { price, status, address, city, listDate: /^\d{4}-\d{2}-\d{2}$/.test(listDate) ? listDate : '', daysOnMarket: dom ? +dom : null, checkedAt: new Date(now).toISOString() };
     if (price) livePriceCache.set(key, { at: now, data });
     console.log(`[LivePrice] ${key} price=${price} status="${status}"`);
     res.json(data);
