@@ -139,6 +139,42 @@ module.exports = function mount(app, { requireSignInAlways }) {
     let key; try { key = pageKey(link); } catch (e) { return res.status(503).json({ error: 'setup' }); }
     res.json({ key, seat: seatId(key, email) });
   });
+
+  // Signed-in agents: send one after-closing reminder (written on the Clients page) to one client's emails.
+  // From the team mailbox under the agent's name; replies go to the agent.
+  app.post('/api/client/remind', requireSignInAlways, async (req, res) => {
+    const b = req.body || {}, agent = (req.agent && req.agent.email) || '';
+    const to = (Array.isArray(b.to) ? b.to : []).map(cleanEmail).filter(emailOk).slice(0, 6);
+    const subject = String(b.subject || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 160);
+    const text = String(b.text || '').slice(0, 6000);
+    const replyTo = cleanEmail(b.replyTo);
+    if (!to.length || !subject || !text) return res.status(400).json({ error: 'Missing email, subject or message' });
+    if (!replyTo.endsWith('@' + (process.env.TEAM_DOMAIN || 'ginamullen.com')) || (agent && replyTo !== agent)) return res.status(400).json({ error: 'Replies must go to your own email' });
+    if (limited('remind:' + (agent || ipOf(req)), 300, 24 * 3600000)) return res.status(429).json({ error: 'Too many reminders today' });
+    const name = String(b.fromName || '').replace(/["<>\r\n]/g, '').slice(0, 60);
+    const html = '<div style="font-family:Helvetica,Arial,sans-serif;color:#1E2F2E;max-width:560px;font-size:15px;line-height:1.55">' +
+      esc(text).replace(/(https:\/\/[^\s<]+)/g, '<a href="$1" style="color:#1F5C5C">$1</a>').replace(/\n/g, '<br>') + '</div>';
+    try {
+      await mail().sendMail({ from: '"' + (name ? name + ' · ' : '') + 'Gina Mullen Realty Group" <' + process.env.SMTP_USER + '>', to, replyTo, subject, text, html });
+      res.json({ ok: true });
+    } catch (e) { console.error('[client] remind', e.message); res.status(502).json({ error: 'Couldn’t send email' }); }
+  });
+
+  // On each reminder date, nudge the agents that reminders are ready (no client data needed).
+  // REMINDER_NUDGE_TO: comma-separated agent emails (default: the team owners).
+  const NUDGES = [['01-05', 'Homestead: you can file now'], ['01-25', 'Settlement statement for taxes'], ['04-01', 'Homestead: last call'], ['04-15', 'Protest season'], ['05-05', 'Protest: final nudge']];
+  const nudged = new Set();
+  setInterval(() => {
+    const now = new Date(), ct = new Date(now.toLocaleString('en-US', { timeZone: 'America/Chicago' }));
+    const md = String(ct.getMonth() + 1).padStart(2, '0') + '-' + String(ct.getDate()).padStart(2, '0');
+    const hit = NUDGES.find(n => n[0] === md); if (!hit || ct.getHours() !== 9) return;
+    const tag = ct.getFullYear() + '-' + md; if (nudged.has(tag)) return; nudged.add(tag);
+    const to = (process.env.REMINDER_NUDGE_TO || process.env.TEAM_OWNERS || 'matt@ginamullen.com,gina@ginamullen.com,shaylee@ginamullen.com').split(',').map(s => s.trim()).filter(Boolean);
+    if (!process.env.SMTP_USER) return;
+    mail().sendMail({ from: FROM(), to: process.env.SMTP_USER, bcc: to, subject: 'Client reminders ready: ' + hit[1],
+      text: '“' + hit[1] + '” reminders are ready for your past clients.\n\nOpen Clients to review the list and send: ' + LIBRARY + '/clients.html\n\nNothing goes to a client until you click Send.' })
+      .catch(e => console.warn('[client] nudge', e.message));
+  }, 15 * 60 * 1000).unref();
 };
 module.exports.pageKey = pageKey;
 module.exports.seatId = seatId;
