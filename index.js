@@ -261,7 +261,7 @@ app.post('/api/publish/start', requireSignIn, async (req, res) => {
     const token = process.env.NETLIFY_TOKEN;
     if (!token) return res.status(500).json({ error: 'NETLIFY_TOKEN not configured on server' });
 
-    const { target, manifest, draft, slug, existingUrl } = req.body || {};
+    const { target, manifest, draft, slug, existingUrl, keepExisting } = req.body || {};
     const cfg = PUBLISH_TARGETS[target];
     if (!cfg) return res.status(400).json({ error: 'Unknown publish target' });
     const paths = Object.keys(manifest || {});
@@ -282,6 +282,17 @@ app.post('/api/publish/start', requireSignIn, async (req, res) => {
     const site = await resolveSite(cfg, { slug, existingUrl }, token);
     if (site.error) return res.status(site.status).json({ error: site.error });
 
+    // Listing "Refresh page": only the page itself is sent; keep every other file already on that site (photos, documents).
+    let kept = 0;
+    if (keepExisting && cfg.newSite && existingUrl) {
+      const current = await netlify('/sites/' + site.siteId + '/files', { method: 'GET' }, token);
+      for (const f of Array.isArray(current) ? current : []) {
+        const p = f.path || f.id;
+        if (!p || files[p] || !/^\/[A-Za-z0-9._\-\/]+$/.test(p) || p.includes('..') || !/^[a-f0-9]{40}$/.test(f.sha || '')) continue;
+        files[p] = { sha1: f.sha, size: f.size || 0 }; shaManifest[p] = f.sha; kept++;
+      }
+    }
+
     const deploy = await netlify('/sites/' + site.siteId + '/deploys', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ files: shaManifest, draft: !!draft })
@@ -298,7 +309,7 @@ app.post('/api/publish/start', requireSignIn, async (req, res) => {
       expires: Date.now() + 60 * 60 * 1000, files,
       siteUrl: site.siteUrl || deploy.ssl_url, deployUrl: deploy.deploy_ssl_url || deploy.ssl_url
     });
-    console.log(`[Publish/start] target=${target} files=${paths.length} bytes=${total} upload=${required.length} deploy=${deploy.id}`);
+    console.log(`[Publish/start] target=${target} files=${paths.length} kept=${kept} bytes=${total} upload=${required.length} deploy=${deploy.id}`);
     res.json({ deployId: deploy.id, required, siteUrl: site.siteUrl || deploy.ssl_url, deployUrl: deploy.deploy_ssl_url || deploy.ssl_url });
   } catch (err) {
     console.error('[Publish/start] Error:', err.message);
