@@ -99,6 +99,9 @@ const LABEL = {
 };
 const t12 = t => { if (!/^\d{2}:\d{2}$/.test(t || '')) return ''; const h = +t.slice(0, 2), m = t.slice(3); return (h % 12 || 12) + (m === '00' ? '' : ':' + m) + (h >= 12 ? ' PM' : ' AM'); };
 const whenOf = o => [o.day ? new Date(o.day + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' }) : '', t12(o.start) ? t12(o.start) + (t12(o.end) ? '–' + t12(o.end) : '') : ''].filter(Boolean).join(', ');
+// The six open house questions (ShowingTime's listing-agent set, worded for visitors). Older pages sent liked/concerns + ratings; both still read.
+const QS = [['impression', 'Overall impression'], ['liked', 'Liked most'], ['least', 'Liked least'], ['priceFeel', 'The price'], ['compare', 'Compared to other homes'], ['offer', 'What would help them make an offer'], ['concerns', 'Gave them pause']];
+const answers = f => QS.filter(q => f[q[0]]).map(q => [q[1], String(f[q[0]])]);
 const CATS = { curb: 'Curb appeal', layout: 'Layout', presentation: 'Presentation', backyard: 'Backyard' };
 const money = n => '$' + Math.round(n).toLocaleString('en-US');
 // Average 1–5 score per category, e.g. "4.5 / 5"; "Not rated" when nobody rated it.
@@ -112,7 +115,8 @@ async function claudeRead(o, fb) {
   if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY not configured');
   const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
   const rows = fb.map((f, i) => {
-    const r = { n: i + 1, price: LABEL.price[f.price] || '', interest: LABEL.interest[f.interest] || '', liked: f.liked || '', concerns: f.concerns || '' };
+    const r = { n: i + 1 }; answers(f).forEach(a => { r[a[0]] = a[1]; });
+    if (f.price) r.priceChoice = LABEL.price[f.price] || ''; if (f.interest) r.interestChoice = LABEL.interest[f.interest] || '';
     Object.keys(CATS).forEach(k => { if (f[k]) r[CATS[k]] = f[k] + '/5'; });
     if (f.rating) r.overall = LABEL.rating[f.rating] || ''; if (f.priceGuess) r.priceGuess = money(f.priceGuess);
     return r;
@@ -120,10 +124,10 @@ async function claudeRead(o, fb) {
   const prompt = 'Open house at ' + o.title + ' (' + whenOf(o) + '). ' + fb.length + ' visitors left anonymous feedback:\n' + JSON.stringify(rows, null, 1) + '\n\n' +
     'Return ONLY JSON with these keys:\n' +
     '"patterns": 2 to 5 short sentences for the listing team: what came up more than once, how visitors saw the price, how many seem serious. Plain and specific, with counts.\n' +
-    '"loved": what buyers loved, a short phrase list for a seller text (e.g. "the backyard patio and the open kitchen"). Only things visitors actually said.\n' +
-    '"mentioned": the honest concerns in one or two short sentences, worded kindly for the seller. Soften rude or harsh wording but keep the substance (if a room needs work, say so gently). Drop dollar estimates of repair costs. "" if no concerns.\n' +
-    '"price": one sentence on how guests saw the price, e.g. "Most guests felt the price was in line with the area" or "Both guests felt the price sits on the higher side".\n' +
-    '"interest": one short sentence on interest level, e.g. "One group is interested in a second showing" or "Mostly neighbors and early-stage buyers today".\n' +
+    '"loved": what buyers loved (from "Liked most" and "Overall impression"), a short phrase list for a seller text (e.g. "the backyard patio and the open kitchen"). Only things visitors actually said.\n' +
+    '"mentioned": the honest concerns (from "Liked least", "The price" and "Compared to other homes") in one or two short sentences, worded kindly for the seller. Soften rude or harsh wording but keep the substance (if a room needs work, say so gently). Drop dollar estimates of repair costs. "" if no concerns.\n' +
+    '"price": one sentence on how guests saw the price (from "The price"), e.g. "Most guests felt the price was in line with the area" or "Both guests felt the price sits on the higher side".\n' +
+    '"interest": one short sentence on interest level (from "What would help them make an offer" and "Compared to other homes"), e.g. "One group is interested in a second showing" or "Mostly neighbors and early-stage buyers today".\n' +
     'No emojis, no visitor names, never invent anything that is not in the feedback.';
   const r = await client.messages.create({ model: 'claude-sonnet-4-6', max_tokens: 900, messages: [{ role: 'user', content: prompt }] });
   const text = (r.content && r.content[0] && r.content[0].text) || '';
@@ -142,7 +146,6 @@ function sellerText(o, fb, read, sellerFirst, hostName, senderName) {
     'Traffic: ' + fb.length + ' visitor' + (fb.length === 1 ? '' : 's') + '\n' +
     'What buyers loved: ' + (read.loved || '\u2014') + '\n' +
     'What buyers mentioned: ' + (read.mentioned || 'Nothing negative came up.') + '\n' +
-    'Ratings:\n' + Object.keys(CATS).map(k => CATS[k] + ': ' + catLine(fb, k)).join('\n') + '\n' +
     'Price feedback: ' + [read.price, guess].filter(Boolean).join(' ') + '\n' +
     'Interest level: ' + (read.interest || '\u2014') + '\n' +
     (same ? 'I\u2019m' : (hostName || 'Our host') + ' is') + ' following up with every guest this week. We\u2019ll let you know right away if anything comes from it. Thank you again!\n' +
@@ -160,7 +163,7 @@ function buildEmail(o, fb, read, priv, hostName) {
   const listUrl = LIBRARY + '/open_house.html#mine';
   const card = (f, i) => '<tr><td style="padding:14px 0;border-bottom:1px solid #E7E2DA;font:14px/1.5 Arial,sans-serif;color:#1E2F2E">' +
     '<div style="font-size:12px;color:#7A8A86;margin-bottom:4px">Visitor ' + (i + 1) + visitorBits(f).map(x => ' · ' + esc(x)).join('') + '</div>' +
-    (f.liked ? '<div><b>Liked:</b> ' + esc(f.liked) + '</div>' : '') + (f.concerns ? '<div><b>Concerns:</b> ' + esc(f.concerns) + '</div>' : '') + (!f.liked && !f.concerns ? '<div style="color:#7A8A86">No comments</div>' : '') + '</td></tr>';
+    answers(f).map(a => '<div style="margin:2px 0"><b>' + esc(a[0]) + ':</b> ' + esc(a[1]) + '</div>').join('') + (!answers(f).length ? '<div style="color:#7A8A86">No comments</div>' : '') + '</td></tr>';
   const html = '<div style="max-width:620px;margin:0 auto;font:15px/1.5 Arial,sans-serif;color:#1E2F2E">' +
     '<p style="font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#C4973A;margin:0">Open house feedback</p>' +
     '<h1 style="font:400 26px Georgia,serif;margin:6px 0 4px">' + esc(o.title) + '</h1><p style="color:#7A8A86;margin:0 0 18px">' + esc(whenOf(o)) + (hostName ? ' · hosted by ' + esc(hostName) : '') + '</p>' +
@@ -178,7 +181,7 @@ function buildEmail(o, fb, read, priv, hostName) {
     '<p style="font-size:12px;color:#7A8A86;margin-top:22px">Visitor counts are people who left feedback, not everyone who signed in on Brivity. <a href="' + esc(listUrl) + '" style="color:#2A6B66">Your open houses</a></p></div>';
   const text = 'Open house feedback: ' + o.title + '\n' + whenOf(o) + '\n\n' + n + ' left feedback' + (avg ? ', average ' + avg + ' out of 5' : '') + '\nPrice: ' + line(price, LABEL.price) + '\nInterest: ' + line(interest, LABEL.interest) +
     '\n\nWhat stood out:\n' + read.patterns.map(p => '- ' + p).join('\n') + '\n\nText for ' + sellerName + ':\n' + read.sellerText + (smsHref ? '\n\nText it: ' + smsHref : '') +
-    '\n\nEvery comment:\n' + fb.map((f, i) => 'Visitor ' + (i + 1) + ': ' + visitorBits(f).join(', ') + (f.liked ? '\n  Liked: ' + f.liked : '') + (f.concerns ? '\n  Concerns: ' + f.concerns : '')).join('\n');
+    '\n\nEvery comment:\n' + fb.map((f, i) => 'Visitor ' + (i + 1) + ': ' + visitorBits(f).join(', ') + answers(f).map(a => '\n  ' + a[0] + ': ' + a[1]).join('')).join('\n');
   return { html, text };
 }
 
