@@ -17,7 +17,6 @@
 //   LIBRARY_URL               optional, default https://gmrglibrary.netlify.app
 
 const crypto = require('crypto');
-const nodemailer = require('nodemailer');
 const Anthropic = require('@anthropic-ai/sdk');
 
 const PROJECT = process.env.FIREBASE_PROJECT_ID || 'gmrg-tour-library';
@@ -82,13 +81,8 @@ async function listDocs(path) {
 }
 
 // ── Email ──
-let mailer = null;
-function mail() {
-  if (!process.env.SMTP_USER || !process.env.SMTP_PASS) throw new Error('SMTP_USER / SMTP_PASS are not set');
-  if (!mailer) mailer = nodemailer.createTransport({ host: 'smtp.gmail.com', port: 465, secure: true, auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } });
-  return mailer;
-}
-const FROM = () => '"' + (process.env.SMTP_FROM_NAME || 'Gina Mullen Realty Group').replace(/"/g, '') + '" <' + process.env.SMTP_USER + '>';
+const mail = require('./mailer');
+const FROM = () => '"' + (process.env.SMTP_FROM_NAME || 'Gina Mullen Realty Group').replace(/"/g, '') + '" <' + (process.env.SMTP_USER || 'no-reply@ginamullen.com') + '>';
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const emailOk = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e || '');
 
